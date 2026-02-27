@@ -1,0 +1,337 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	flag "github.com/spf13/pflag"
+)
+
+var version = "1.0.0"
+
+// Styles - initialized in main() with proper renderer
+var (
+	selectedStyle lipgloss.Style
+	normalStyle   lipgloss.Style
+	filterStyle   lipgloss.Style
+	dimStyle      lipgloss.Style
+)
+
+type model struct {
+	directories []string // all directory full paths
+	filtered    []string // directories matching filter (full paths)
+	cursor      int      // index in filtered list
+	filter      string   // current filter text
+	selected    string   // chosen directory path
+	cancelled   bool     // true if user cancelled
+	height      int      // terminal height
+	offset      int      // scroll offset for viewport
+}
+
+func initialModel(searchDirs []string) (model, error) {
+	// If no directories provided, use current working directory
+	if len(searchDirs) == 0 {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return model{}, err
+		}
+		searchDirs = []string{cwd}
+	}
+
+	var dirs []string
+	for _, searchDir := range searchDirs {
+		// Resolve to absolute path
+		absDir, err := filepath.Abs(searchDir)
+		if err != nil {
+			return model{}, fmt.Errorf("invalid path %s: %w", searchDir, err)
+		}
+
+		entries, err := os.ReadDir(absDir)
+		if err != nil {
+			return model{}, fmt.Errorf("cannot read %s: %w", absDir, err)
+		}
+
+		for _, entry := range entries {
+			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+				dirs = append(dirs, filepath.Join(absDir, entry.Name()))
+			}
+		}
+	}
+
+	return model{
+		directories: dirs,
+		filtered:    dirs,
+	}, nil
+}
+
+func (m model) Init() tea.Cmd {
+	return nil
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.height = msg.Height
+		m.updateOffset()
+
+	case tea.KeyMsg:
+		switch msg.Type {
+		case tea.KeyCtrlC, tea.KeyEsc:
+			m.cancelled = true
+			return m, tea.Quit
+
+		case tea.KeyEnter:
+			if len(m.filtered) > 0 && m.cursor < len(m.filtered) {
+				m.selected = m.filtered[m.cursor]
+			}
+			return m, tea.Quit
+
+		case tea.KeyUp:
+			if m.cursor > 0 {
+				m.cursor--
+				m.updateOffset()
+			}
+
+		case tea.KeyDown:
+			if m.cursor < len(m.filtered)-1 {
+				m.cursor++
+				m.updateOffset()
+			}
+
+		case tea.KeyBackspace:
+			if len(m.filter) > 0 {
+				m.filter = m.filter[:len(m.filter)-1]
+				m.applyFilter()
+			}
+
+		case tea.KeyRunes:
+			m.filter += string(msg.Runes)
+			m.applyFilter()
+		}
+	}
+
+	return m, nil
+}
+
+// visibleLines returns how many directory lines can be shown
+func (m model) visibleLines() int {
+	// Reserve lines for: header, separator, footer separator, footer help
+	reserved := 4
+	available := m.height - reserved
+	if available < 1 {
+		available = 10 // fallback
+	}
+	return available
+}
+
+// updateOffset adjusts scroll offset to keep cursor visible
+func (m *model) updateOffset() {
+	visible := m.visibleLines()
+
+	// Scroll up if cursor is above viewport
+	if m.cursor < m.offset {
+		m.offset = m.cursor
+	}
+
+	// Scroll down if cursor is below viewport
+	if m.cursor >= m.offset+visible {
+		m.offset = m.cursor - visible + 1
+	}
+}
+
+func (m *model) applyFilter() {
+	if m.filter == "" {
+		m.filtered = m.directories
+	} else {
+		var filtered []string
+		lowerFilter := strings.ToLower(m.filter)
+		for _, dir := range m.directories {
+			// Filter by directory name, not full path
+			name := filepath.Base(dir)
+			if strings.Contains(strings.ToLower(name), lowerFilter) {
+				filtered = append(filtered, dir)
+			}
+		}
+		m.filtered = filtered
+	}
+
+	// Reset cursor if out of bounds
+	if m.cursor >= len(m.filtered) {
+		m.cursor = max(0, len(m.filtered)-1)
+	}
+
+	// Reset offset and update viewport
+	m.offset = 0
+	m.updateOffset()
+}
+
+func (m model) View() string {
+	var b strings.Builder
+
+	// Header with filter and count
+	b.WriteString(dimStyle.Render("Filter: "))
+	if m.filter == "" {
+		b.WriteString(dimStyle.Render("(type to filter)"))
+	} else {
+		b.WriteString(filterStyle.Render(m.filter))
+	}
+	b.WriteString(dimStyle.Render(fmt.Sprintf("  [%d/%d]", m.cursor+1, len(m.filtered))))
+	b.WriteString("\n")
+	b.WriteString(dimStyle.Render(strings.Repeat("─", 40)))
+	b.WriteString("\n")
+
+	// Directory list (only visible portion)
+	if len(m.filtered) == 0 {
+		b.WriteString(dimStyle.Render("  No matching directories"))
+		b.WriteString("\n")
+	} else {
+		visible := m.visibleLines()
+		end := m.offset + visible
+		if end > len(m.filtered) {
+			end = len(m.filtered)
+		}
+
+		// Show scroll indicator at top if needed
+		if m.offset > 0 {
+			b.WriteString(dimStyle.Render("  ↑ more above"))
+			b.WriteString("\n")
+			visible-- // account for this line
+			end = m.offset + visible
+			if end > len(m.filtered) {
+				end = len(m.filtered)
+			}
+		}
+
+		for i := m.offset; i < end; i++ {
+			fullPath := m.filtered[i]
+			displayName := filepath.Base(fullPath)
+			if i == m.cursor {
+				b.WriteString(selectedStyle.Render("▸ " + displayName))
+			} else {
+				b.WriteString(normalStyle.Render("  " + displayName))
+			}
+			b.WriteString("\n")
+		}
+
+		// Show scroll indicator at bottom if needed
+		if end < len(m.filtered) {
+			b.WriteString(dimStyle.Render("  ↓ more below"))
+			b.WriteString("\n")
+		}
+	}
+
+	// Footer
+	b.WriteString(dimStyle.Render(strings.Repeat("─", 40)))
+	b.WriteString("\n")
+	b.WriteString(dimStyle.Render("↑/↓: navigate • enter: select • esc: cancel"))
+
+	return b.String()
+}
+
+func main() {
+	// Define flags
+	showVersion := flag.BoolP("version", "v", false, "Print version and exit")
+	showHelp := flag.BoolP("help", "h", false, "Show help message")
+
+	// Custom usage message
+	flag.Usage = func() {
+		fmt.Fprintf(os.Stderr, `dir-selector - Interactive directory picker for shell navigation
+
+Usage:
+  dir-selector [flags] [directory...]
+
+Arguments:
+  directory    One or more directories to search (default: current directory)
+
+Flags:
+  -h, --help      Show this help message
+  -v, --version   Print version and exit
+
+Controls:
+  ↑/↓          Navigate the list
+  Type         Filter directories by substring
+  Backspace    Remove filter characters
+  Enter        Select directory (prints path to stdout)
+  Esc/Ctrl-C   Cancel (exit code 1)
+
+Shell Integration:
+  Add to ~/.bashrc or ~/.zshrc:
+
+    alias ds='cd "$(dir-selector ~/Workspace)"'
+
+  Then use 'ds' to interactively pick and cd into a directory.
+
+Examples:
+  dir-selector                      # Pick from current directory
+  dir-selector ~/Workspace          # Pick from ~/Workspace
+  dir-selector ~/Work ~/Projects    # Pick from multiple directories
+`)
+	}
+
+	flag.Parse()
+
+	if *showHelp {
+		flag.Usage()
+		os.Exit(0)
+	}
+
+	if *showVersion {
+		fmt.Printf("dir-selector %s\n", version)
+		os.Exit(0)
+	}
+
+	// Open /dev/tty for TUI rendering so stdout stays clean for shell integration
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error opening TTY: %v\n", err)
+		os.Exit(1)
+	}
+	defer tty.Close()
+
+	// Initialize styles with a renderer that uses the tty for color detection
+	renderer := lipgloss.NewRenderer(tty)
+	selectedStyle = renderer.NewStyle().
+		Foreground(lipgloss.Color("170")).
+		Bold(true)
+	normalStyle = renderer.NewStyle().
+		Foreground(lipgloss.Color("252"))
+	filterStyle = renderer.NewStyle().
+		Foreground(lipgloss.Color("205"))
+	dimStyle = renderer.NewStyle().
+		Foreground(lipgloss.Color("240"))
+
+	// Use remaining args as directories to search
+	m, err := initialModel(flag.Args())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	if len(m.directories) == 0 {
+		fmt.Fprintf(os.Stderr, "No directories found\n")
+		os.Exit(1)
+	}
+
+	p := tea.NewProgram(m,
+		tea.WithAltScreen(),
+		tea.WithInput(tty),
+		tea.WithOutput(tty),
+	)
+	finalModel, err := p.Run()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	fm := finalModel.(model)
+	if fm.cancelled || fm.selected == "" {
+		os.Exit(1)
+	}
+
+	// Print selected path to stdout for shell integration
+	fmt.Println(fm.selected)
+}
