@@ -4,15 +4,8 @@ package main
 
 import (
 	"os"
-	"syscall"
-	"unsafe"
-)
 
-var (
-	kernel32                    = syscall.NewLazyDLL("kernel32.dll")
-	procGetConsoleMode          = kernel32.NewProc("GetConsoleMode")
-	procSetConsoleMode          = kernel32.NewProc("SetConsoleMode")
-	procFlushConsoleInputBuffer = kernel32.NewProc("FlushConsoleInputBuffer")
+	"golang.org/x/sys/windows"
 )
 
 // savedStdinMode holds the console input mode captured before bubbletea runs,
@@ -31,7 +24,7 @@ func openTTY() (input *os.File, output *os.File, closeFn func(), err error) {
 	}
 
 	// Save the parent shell's console input mode before bubbletea changes it
-	procGetConsoleMode.Call(os.Stdin.Fd(), uintptr(unsafe.Pointer(&savedStdinMode)))
+	_ = windows.GetConsoleMode(windows.Handle(os.Stdin.Fd()), &savedStdinMode)
 
 	return os.Stdin, conout, func() { conout.Close() }, nil
 }
@@ -40,13 +33,13 @@ func openTTY() (input *os.File, output *os.File, closeFn func(), err error) {
 // any residual key events. Bubbletea sets raw mode on the console input buffer
 // and may not restore it perfectly, causing the parent shell to hang.
 func flushConsoleInput() {
-	h := os.Stdin.Fd()
+	h := windows.Handle(os.Stdin.Fd())
 
 	// Flush any leftover input events
-	procFlushConsoleInputBuffer.Call(h)
+	_ = windows.FlushConsoleInputBuffer(h)
 
 	// Restore the exact console mode the parent shell had before we started
 	if savedStdinMode != 0 {
-		procSetConsoleMode.Call(h, uintptr(savedStdinMode))
+		_ = windows.SetConsoleMode(h, savedStdinMode)
 	}
 }
