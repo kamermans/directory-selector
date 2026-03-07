@@ -98,8 +98,11 @@ bind \cg 'set -l dir (dir-selector ~/Workspace); test -n "$dir"; and cd $dir; co
 
 ## Installation
 
+Requires Go 1.25+
+
+### Linux / macOS
+
 ```bash
-# Build from source
 go build -o dir-selector
 
 # Move to a directory in your PATH
@@ -108,10 +111,37 @@ mv dir-selector ~/.local/bin/
 sudo mv dir-selector /usr/local/bin/
 ```
 
-## Building
+### Windows
 
-Requires Go 1.25+
+```powershell
+go build -o dir-selector.exe
+
+# Move to a directory in your PATH, e.g.:
+Move-Item dir-selector.exe "$env:LOCALAPPDATA\Programs\"
+```
+
+### Windows Shell Integration
+
+**PowerShell** — add to your `$PROFILE`:
+
+```powershell
+function ds {
+  $dir = & dir-selector.exe $HOME\Workspace
+  if ($dir) { Set-Location $dir }
+}
+```
+
+**Git Bash** — add to your `~/.bashrc`:
 
 ```bash
-go build -o dir-selector
+alias ds='cd "$(dir-selector.exe ~/Workspace 2>/dev/null | tr -d "\r")"'
+```
+
+**cmd.exe** — create a `ds.bat` somewhere in your PATH:
+
+```batch
+@echo off
+dir-selector.exe %USERPROFILE%\Workspace > %TEMP%\ds_result.txt
+for /f "usebackq delims=" %%d in ("%TEMP%\ds_result.txt") do cd /d "%%d"
+del %TEMP%\ds_result.txt 2>nul
 ```

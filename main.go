@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -44,6 +45,13 @@ func initialModel(searchDirs []string) (model, error) {
 
 	var dirs []string
 	for _, searchDir := range searchDirs {
+		// On Windows, bare drive letters like "D:" resolve to the CWD on
+		// that drive rather than the drive root. Append a separator so
+		// "D:" becomes "D:\".
+		if runtime.GOOS == "windows" && len(searchDir) == 2 && searchDir[1] == ':' {
+			searchDir += string(filepath.Separator)
+		}
+
 		// Resolve to absolute path
 		absDir, err := filepath.Abs(searchDir)
 		if err != nil {
@@ -56,7 +64,7 @@ func initialModel(searchDirs []string) (model, error) {
 		}
 
 		for _, entry := range entries {
-			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+			if entry.IsDir() && !isHidden(entry.Name(), filepath.Join(absDir, entry.Name())) {
 				dirs = append(dirs, filepath.Join(absDir, entry.Name()))
 			}
 		}
@@ -259,9 +267,11 @@ Controls:
   Esc/Ctrl-C   Cancel (exit code 1)
 
 Shell Integration:
-  Add to ~/.bashrc or ~/.zshrc:
-
+  Bash/Zsh - add to ~/.bashrc or ~/.zshrc:
     alias ds='cd "$(dir-selector ~/Workspace)"'
+
+  PowerShell - add to $PROFILE:
+    function ds { $d = dir-selector.exe ~\Workspace; if ($d) { Set-Location $d } }
 
   Then use 'ds' to interactively pick and cd into a directory.
 
@@ -284,16 +294,16 @@ Examples:
 		os.Exit(0)
 	}
 
-	// Open /dev/tty for TUI rendering so stdout stays clean for shell integration
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	// Open TTY/console for TUI rendering so stdout stays clean for shell integration
+	ttyIn, ttyOut, closeTTY, err := openTTY()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error opening TTY: %v\n", err)
 		os.Exit(1)
 	}
-	defer tty.Close()
+	defer closeTTY()
 
 	// Initialize styles with a renderer that uses the tty for color detection
-	renderer := lipgloss.NewRenderer(tty)
+	renderer := lipgloss.NewRenderer(ttyOut)
 	selectedStyle = renderer.NewStyle().
 		Foreground(lipgloss.Color("170")).
 		Bold(true)
@@ -318,10 +328,11 @@ Examples:
 
 	p := tea.NewProgram(m,
 		tea.WithAltScreen(),
-		tea.WithInput(tty),
-		tea.WithOutput(tty),
+		tea.WithInput(ttyIn),
+		tea.WithOutput(ttyOut),
 	)
 	finalModel, err := p.Run()
+	flushConsoleInput()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
