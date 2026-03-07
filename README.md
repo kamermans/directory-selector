@@ -63,16 +63,29 @@ Then type `ds` to interactively pick and cd into a directory.
 ## Usage
 
 ```bash
-dir-selector                      # Pick from current directory
-dir-selector ~/Workspace          # Pick from ~/Workspace
-dir-selector ~/Work ~/Projects    # Pick from multiple directories
+dir-selector                          # Pick from current directory
+dir-selector ~/Workspace              # Pick from ~/Workspace
+dir-selector ~/Work ~/Projects        # Pick from multiple directories
+dir-selector ~/Downloads/*            # Pick from subdirs of each child in ~/Downloads
+dir-selector "~/Work/*/src"           # Glob: pick from src/ dirs across projects
 ```
+
+Arguments support tilde (`~`) expansion and glob patterns (`*`, `?`, `[`). Non-directory arguments are silently ignored, so unquoted shell globs like `~/Downloads/*` work even when they expand to a mix of files and directories.
+
+### Flags
+
+| Flag | Description |
+|------|-------------|
+| `-h`, `--help` | Show help message |
+| `-v`, `--version` | Print version and exit |
+| `--hide-dotfiles` | Hide directories starting with a dot |
 
 ### Controls
 
 | Key | Action |
 |-----|--------|
 | ↑/↓ | Navigate list |
+| PgUp/PgDn | Page up/down |
 | Type | Filter by substring (case-insensitive) |
 | Backspace | Remove filter characters |
 | Enter | Select directory (prints path to stdout) |

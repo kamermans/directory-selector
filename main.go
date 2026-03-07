@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -33,7 +34,43 @@ type model struct {
 	offset      int      // scroll offset for viewport
 }
 
-func initialModel(searchDirs []string) (model, error) {
+func expandTilde(path string) (string, error) {
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("cannot expand ~: %w", err)
+		}
+		return filepath.Join(home, path[1:]), nil
+	}
+	return path, nil
+}
+
+func expandArgs(args []string) ([]string, error) {
+	var expanded []string
+	for _, arg := range args {
+		arg, err := expandTilde(arg)
+		if err != nil {
+			return nil, err
+		}
+		if strings.ContainsAny(arg, "*?[") {
+			matches, err := filepath.Glob(arg)
+			if err != nil {
+				return nil, fmt.Errorf("invalid glob pattern %s: %w", arg, err)
+			}
+			for _, m := range matches {
+				info, err := os.Stat(m)
+				if err == nil && info.IsDir() {
+					expanded = append(expanded, m)
+				}
+			}
+		} else {
+			expanded = append(expanded, arg)
+		}
+	}
+	return expanded, nil
+}
+
+func initialModel(searchDirs []string, hideDotfiles bool) (model, error) {
 	// If no directories provided, use current working directory
 	if len(searchDirs) == 0 {
 		cwd, err := os.Getwd()
@@ -41,6 +78,11 @@ func initialModel(searchDirs []string) (model, error) {
 			return model{}, err
 		}
 		searchDirs = []string{cwd}
+	}
+
+	searchDirs, err := expandArgs(searchDirs)
+	if err != nil {
+		return model{}, err
 	}
 
 	var dirs []string
@@ -55,20 +97,33 @@ func initialModel(searchDirs []string) (model, error) {
 		// Resolve to absolute path
 		absDir, err := filepath.Abs(searchDir)
 		if err != nil {
-			return model{}, fmt.Errorf("invalid path %s: %w", searchDir, err)
+			continue
+		}
+
+		info, err := os.Stat(absDir)
+		if err != nil || !info.IsDir() {
+			continue
 		}
 
 		entries, err := os.ReadDir(absDir)
 		if err != nil {
-			return model{}, fmt.Errorf("cannot read %s: %w", absDir, err)
+			continue
 		}
 
 		for _, entry := range entries {
-			if entry.IsDir() && !isHidden(entry.Name(), filepath.Join(absDir, entry.Name())) {
-				dirs = append(dirs, filepath.Join(absDir, entry.Name()))
+			if !entry.IsDir() || isHidden(entry.Name(), filepath.Join(absDir, entry.Name())) {
+				continue
 			}
+			if hideDotfiles && strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			dirs = append(dirs, filepath.Join(absDir, entry.Name()))
 		}
 	}
+
+	sort.Slice(dirs, func(i, j int) bool {
+		return strings.ToLower(filepath.Base(dirs[i])) < strings.ToLower(filepath.Base(dirs[j]))
+	})
 
 	return model{
 		directories: dirs,
@@ -109,6 +164,30 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor++
 				m.updateOffset()
 			}
+
+		case tea.KeyPgUp:
+			visible := m.visibleLines()
+			m.cursor -= visible
+			m.offset -= visible
+			if m.cursor < 0 {
+				m.cursor = 0
+			}
+			if m.offset < 0 {
+				m.offset = 0
+			}
+			m.updateOffset()
+
+		case tea.KeyPgDown:
+			visible := m.visibleLines()
+			m.cursor += visible
+			m.offset += visible
+			if m.cursor >= len(m.filtered) {
+				m.cursor = max(0, len(m.filtered)-1)
+			}
+			if m.offset > m.cursor {
+				m.offset = m.cursor
+			}
+			m.updateOffset()
 
 		case tea.KeyBackspace:
 			if len(m.filter) > 0 {
@@ -198,25 +277,27 @@ func (m model) View() string {
 		b.WriteString("\n")
 	} else {
 		visible := m.visibleLines()
+		showUp := m.offset > 0
+		if showUp {
+			visible--
+		}
+		showDown := m.offset+visible < len(m.filtered)
+		if showDown {
+			visible--
+		}
 		end := m.offset + visible
 		if end > len(m.filtered) {
 			end = len(m.filtered)
 		}
 
-		// Show scroll indicator at top if needed
-		if m.offset > 0 {
+		if showUp {
 			b.WriteString(dimStyle.Render("  ↑ more above"))
 			b.WriteString("\n")
-			visible-- // account for this line
-			end = m.offset + visible
-			if end > len(m.filtered) {
-				end = len(m.filtered)
-			}
 		}
 
 		for i := m.offset; i < end; i++ {
 			fullPath := m.filtered[i]
-			displayName := filepath.Base(fullPath)
+			displayName := filepath.Base(filepath.Dir(fullPath)) + "/" + filepath.Base(fullPath)
 			if i == m.cursor {
 				b.WriteString(selectedStyle.Render("▸ " + displayName))
 			} else {
@@ -225,8 +306,7 @@ func (m model) View() string {
 			b.WriteString("\n")
 		}
 
-		// Show scroll indicator at bottom if needed
-		if end < len(m.filtered) {
+		if showDown {
 			b.WriteString(dimStyle.Render("  ↓ more below"))
 			b.WriteString("\n")
 		}
@@ -235,7 +315,7 @@ func (m model) View() string {
 	// Footer
 	b.WriteString(dimStyle.Render(strings.Repeat("─", 40)))
 	b.WriteString("\n")
-	b.WriteString(dimStyle.Render("↑/↓: navigate • enter: select • esc: cancel"))
+	b.WriteString(dimStyle.Render("↑/↓: navigate • PgUp/PgDn: page • enter: select • esc: cancel"))
 
 	return b.String()
 }
@@ -244,6 +324,7 @@ func main() {
 	// Define flags
 	showVersion := flag.BoolP("version", "v", false, "Print version and exit")
 	showHelp := flag.BoolP("help", "h", false, "Show help message")
+	hideDotfiles := flag.Bool("hide-dotfiles", false, "Hide directories starting with a dot")
 
 	// Custom usage message
 	flag.Usage = func() {
@@ -253,14 +334,18 @@ Usage:
   dir-selector [flags] [directory...]
 
 Arguments:
-  directory    One or more directories to search (default: current directory)
+  directory    One or more directories or glob patterns to search (default: current directory)
+               Tilde (~) is expanded to the home directory. Glob patterns (*, ?, [)
+               are expanded to matching directories. Non-directory arguments are ignored.
 
 Flags:
-  -h, --help      Show this help message
-  -v, --version   Print version and exit
+  -h, --help            Show this help message
+  -v, --version         Print version and exit
+      --hide-dotfiles   Hide directories starting with a dot
 
 Controls:
   ↑/↓          Navigate the list
+  PgUp/PgDn    Page up/down
   Type         Filter directories by substring
   Backspace    Remove filter characters
   Enter        Select directory (prints path to stdout)
@@ -271,9 +356,11 @@ Shell Integration (add to your shell profile):
   PowerShell:  function ds { $d = dir-selector.exe ~\Workspace; if ($d) { Set-Location $d } }
 
 Examples:
-  dir-selector                      # Pick from current directory
-  dir-selector ~/Workspace          # Pick from ~/Workspace
-  dir-selector ~/Work ~/Projects    # Pick from multiple directories
+  dir-selector                          # Pick from current directory
+  dir-selector ~/Workspace              # Pick from ~/Workspace
+  dir-selector ~/Work ~/Projects        # Pick from multiple directories
+  dir-selector ~/Downloads/*            # Pick from subdirs of each child in ~/Downloads
+  dir-selector "~/Work/*/src"           # Glob: pick from src/ dirs across projects
 `)
 	}
 
@@ -310,7 +397,7 @@ Examples:
 		Foreground(lipgloss.Color("240"))
 
 	// Use remaining args as directories to search
-	m, err := initialModel(flag.Args())
+	m, err := initialModel(flag.Args(), *hideDotfiles)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
