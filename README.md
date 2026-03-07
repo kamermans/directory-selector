@@ -46,7 +46,7 @@ function ds {
 **Git Bash** (Windows) — add to `~/.bashrc`:
 
 ```bash
-alias ds='cd "$(dir-selector.exe ~/Workspace 2>/dev/null | tr -d "\r")"'
+alias ds='cd "$(dir-selector.exe ~/Workspace | tr -d "\r")"'
 ```
 
 **cmd.exe** (Windows) — create a `ds.bat` in your PATH:
