@@ -12,7 +12,7 @@ import (
 	flag "github.com/spf13/pflag"
 )
 
-var version = "1.0.0"
+var version = "dev"
 
 // Styles - initialized in main() with proper renderer
 var (
@@ -266,14 +266,9 @@ Controls:
   Enter        Select directory (prints path to stdout)
   Esc/Ctrl-C   Cancel (exit code 1)
 
-Shell Integration:
-  Bash/Zsh - add to ~/.bashrc or ~/.zshrc:
-    alias ds='cd "$(dir-selector ~/Workspace)"'
-
-  PowerShell - add to $PROFILE:
-    function ds { $d = dir-selector.exe ~\Workspace; if ($d) { Set-Location $d } }
-
-  Then use 'ds' to interactively pick and cd into a directory.
+Shell Integration (add to your shell profile):
+  Bash/Zsh:    alias ds='cd "$(dir-selector ~/Workspace)"'
+  PowerShell:  function ds { $d = dir-selector.exe ~\Workspace; if ($d) { Set-Location $d } }
 
 Examples:
   dir-selector                      # Pick from current directory
