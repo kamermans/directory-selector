@@ -11,7 +11,7 @@ PLATFORMS := \
 	windows/amd64 \
 	windows/arm64
 
-.PHONY: all clean
+.PHONY: all clean github-release
 
 all: $(PLATFORMS)
 
@@ -27,3 +27,17 @@ $(PLATFORMS):
 
 clean:
 	rm -rf $(DIST)
+
+github-release: all
+	@if git ls-remote --tags origin | grep -q refs/tags/v$(VERSION); then \
+		echo "ERROR: Release v$(VERSION) already exists — bump VERSION in Makefile"; \
+		exit 1; \
+	fi
+	@BRANCH=$$(git rev-parse --abbrev-ref HEAD); \
+	echo "This will create release v$(VERSION) on GitHub from branch '$$BRANCH'"; \
+	read -p "Are you sure? (yes/no): " confirm; \
+	if [ "$$(echo $$confirm | tr '[:upper:]' '[:lower:]')" != "yes" ]; then \
+		echo "Aborted."; \
+		exit 1; \
+	fi; \
+	gh release create --target "$$BRANCH" --generate-notes "v$(VERSION)" $(DIST)/*
