@@ -24,14 +24,16 @@ var (
 )
 
 type model struct {
-	directories []string // all directory full paths
-	filtered    []string // directories matching filter (full paths)
-	cursor      int      // index in filtered list
-	filter      string   // current filter text
-	selected    string   // chosen directory path
-	cancelled   bool     // true if user cancelled
-	height      int      // terminal height
-	offset      int      // scroll offset for viewport
+	directories   []string // all directory full paths
+	filtered      []string // directories matching filter (full paths)
+	cursor        int      // index in filtered list
+	filter        string   // current filter text
+	selected      string   // chosen directory path
+	cancelled     bool     // true if user cancelled
+	height        int      // terminal height
+	offset        int      // scroll offset for viewport
+	caseSensitive bool     // false: case-insensitive filter
+	matchMode     string   // "and" or "or"
 }
 
 func expandTilde(path string) (string, error) {
@@ -70,8 +72,7 @@ func expandArgs(args []string) ([]string, error) {
 	return expanded, nil
 }
 
-func initialModel(searchDirs []string, hideDotfiles bool) (model, error) {
-	// If no directories provided, use current working directory
+func initialModel(searchDirs []string, hideDotfiles bool, initialFilter string) (model, error) {
 	if len(searchDirs) == 0 {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -125,10 +126,14 @@ func initialModel(searchDirs []string, hideDotfiles bool) (model, error) {
 		return strings.ToLower(filepath.Base(dirs[i])) < strings.ToLower(filepath.Base(dirs[j]))
 	})
 
-	return model{
-		directories: dirs,
-		filtered:    dirs,
-	}, nil
+	m := model{
+		directories:   dirs,
+		caseSensitive: false,
+		matchMode:     "and",
+	}
+	m.filter = initialFilter
+	m.applyFilter()
+	return m, nil
 }
 
 func (m model) Init() tea.Cmd {
@@ -195,6 +200,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.applyFilter()
 			}
 
+		case tea.KeySpace:
+			m.filter += " "
+			m.applyFilter()
+
 		case tea.KeyRunes:
 			m.filter += string(msg.Runes)
 			m.applyFilter()
@@ -231,15 +240,43 @@ func (m *model) updateOffset() {
 }
 
 func (m *model) applyFilter() {
-	if m.filter == "" {
+	terms := strings.Fields(m.filter)
+	if len(terms) == 0 {
 		m.filtered = m.directories
 	} else {
 		var filtered []string
-		lowerFilter := strings.ToLower(m.filter)
+		matchTerms := make([]string, len(terms))
+		for i, t := range terms {
+			if m.caseSensitive {
+				matchTerms[i] = t
+			} else {
+				matchTerms[i] = strings.ToLower(t)
+			}
+		}
 		for _, dir := range m.directories {
-			// Filter by directory name, not full path
 			name := filepath.Base(dir)
-			if strings.Contains(strings.ToLower(name), lowerFilter) {
+			if !m.caseSensitive {
+				name = strings.ToLower(name)
+			}
+			var ok bool
+			if m.matchMode == "or" {
+				ok = false
+				for _, mt := range matchTerms {
+					if strings.Contains(name, mt) {
+						ok = true
+						break
+					}
+				}
+			} else {
+				ok = true
+				for _, mt := range matchTerms {
+					if !strings.Contains(name, mt) {
+						ok = false
+						break
+					}
+				}
+			}
+			if ok {
 				filtered = append(filtered, dir)
 			}
 		}
@@ -321,12 +358,11 @@ func (m model) View() string {
 }
 
 func main() {
-	// Define flags
 	showVersion := flag.BoolP("version", "v", false, "Print version and exit")
 	showHelp := flag.BoolP("help", "h", false, "Show help message")
+	filter := flag.StringP("filter", "f", "", "Initial filter text (space-separated AND terms)")
 	hideDotfiles := flag.Bool("hide-dotfiles", false, "Hide directories starting with a dot")
 
-	// Custom usage message
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, `dir-selector - Interactive directory picker for shell navigation
 
@@ -335,25 +371,25 @@ Usage:
 
 Arguments:
   directory    One or more directories or glob patterns to search (default: current directory)
-               Tilde (~) is expanded to the home directory. Glob patterns (*, ?, [)
-               are expanded to matching directories. Non-directory arguments are ignored.
+               Tilde (~) is expanded. Glob patterns (*, ?, [) expand to matching directories.
 
 Flags:
   -h, --help            Show this help message
   -v, --version         Print version and exit
+  -f, --filter string   Initial filter text (space-separated AND terms; same as typing in the UI)
       --hide-dotfiles   Hide directories starting with a dot
 
 Controls:
   ↑/↓          Navigate the list
   PgUp/PgDn    Page up/down
-  Type         Filter directories by substring
+  Type         Filter by substring (case-insensitive); space-separated words all must match
   Backspace    Remove filter characters
   Enter        Select directory (prints path to stdout)
   Esc/Ctrl-C   Cancel (exit code 1)
 
-Shell Integration (add to your shell profile):
-  Bash/Zsh:    alias ds='cd "$(dir-selector ~/Workspace)"'
-  PowerShell:  function ds { $d = dir-selector.exe ~\Workspace; if ($d) { Set-Location $d } }
+Shell integration (pass extra words into -f):
+  Bash/Zsh:    ds() { cd "$(dir-selector ~/Workspace -f "$*")"; }
+  PowerShell:  function ds { $d = dir-selector.exe $HOME\Workspace -f ($args -join ' '); if ($d) { Set-Location $d } }
 
 Examples:
   dir-selector                          # Pick from current directory
@@ -361,6 +397,7 @@ Examples:
   dir-selector ~/Work ~/Projects        # Pick from multiple directories
   dir-selector ~/Downloads/*            # Pick from subdirs of each child in ~/Downloads
   dir-selector "~/Work/*/src"           # Glob: pick from src/ dirs across projects
+  dir-selector ~/Workspace -f "foo bar" # Start with filter "foo bar"
 `)
 	}
 
@@ -396,8 +433,7 @@ Examples:
 	dimStyle = renderer.NewStyle().
 		Foreground(lipgloss.Color("240"))
 
-	// Use remaining args as directories to search
-	m, err := initialModel(flag.Args(), *hideDotfiles)
+	m, err := initialModel(flag.Args(), *hideDotfiles, *filter)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
