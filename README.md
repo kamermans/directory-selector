@@ -13,23 +13,23 @@ xattr -d com.apple.quarantine dir-selector
 chmod +x dir-selector
 ```
 
-### Shell Integration
+### Shell integration
 
-Since a child process cannot change the parent shell's directory, `dir-selector` prints the selected path to stdout. Wire it up with an alias so `ds` selects and `cd`s in one step.
+Since a child process cannot change the parent shell's directory, `dir-selector` prints the selected path to stdout. Use `-f` with `"$*"` (or the shell equivalent) so extra words become the initial filter (e.g. `ds terraform imageengine`).
 
 **Bash / Zsh** (Linux, macOS) — add to `~/.bashrc` or `~/.zshrc`:
 
 ```bash
-alias ds='cd "$(dir-selector ~/Workspace)"'
+ds() { cd "$(dir-selector ~/Workspace -f "$*")"; }
 ```
 
 **Fish** — add to `~/.config/fish/functions/ds.fish`:
 
 ```fish
 function ds
-  set -l dir (dir-selector ~/Workspace)
+  set -l dir (dir-selector ~/Workspace -f (string join ' ' -- $argv))
   if test -n "$dir"
-    cd $dir
+    cd "$dir"
   end
 end
 ```
@@ -38,27 +38,27 @@ end
 
 ```powershell
 function ds {
-  $dir = & dir-selector.exe $HOME\Workspace
-  if ($dir) { Set-Location $dir }
+  $dir = & dir-selector.exe $HOME\Workspace -f ($args -join ' ')
+  if ($dir) { Set-Location "$dir" }
 }
 ```
 
 **Git Bash** (Windows) — add to `~/.bashrc`:
 
 ```bash
-alias ds='cd "$(dir-selector.exe ~/Workspace | tr -d "\r")"'
+ds() { cd "$(dir-selector.exe ~/Workspace -f "$*" | tr -d '\r')"; }
 ```
 
 **cmd.exe** (Windows) — create a `ds.bat` in your PATH:
 
 ```batch
 @echo off
-dir-selector.exe %USERPROFILE%\Workspace > %TEMP%\ds_result.txt
+dir-selector.exe %USERPROFILE%\Workspace -f "%*" > %TEMP%\ds_result.txt
 for /f "usebackq delims=" %%d in ("%TEMP%\ds_result.txt") do cd /d "%%d"
 del %TEMP%\ds_result.txt 2>nul
 ```
 
-Then type `ds` to interactively pick and cd into a directory.
+Then type `ds` to pick a directory, or `ds terraform ie` to start with that filter.
 
 ## Usage
 
@@ -68,9 +68,10 @@ dir-selector ~/Workspace              # Pick from ~/Workspace
 dir-selector ~/Work ~/Projects        # Pick from multiple directories
 dir-selector ~/Downloads/*            # Pick from subdirs of each child in ~/Downloads
 dir-selector "~/Work/*/src"           # Glob: pick from src/ dirs across projects
+dir-selector ~/Workspace -f "foo bar" # Start with filter "foo bar" (revise with Backspace)
 ```
 
-Arguments support tilde (`~`) expansion and glob patterns (`*`, `?`, `[`). Non-directory arguments are silently ignored, so unquoted shell globs like `~/Downloads/*` work even when they expand to a mix of files and directories.
+Positional arguments are directories or glob patterns (tilde and globs supported). Use **`-f` / `--filter`** for the initial filter string; whitespace splits terms, and all terms must match (AND), case-insensitive, same as typing in the UI.
 
 ### Flags
 
@@ -78,6 +79,7 @@ Arguments support tilde (`~`) expansion and glob patterns (`*`, `?`, `[`). Non-d
 |------|-------------|
 | `-h`, `--help` | Show help message |
 | `-v`, `--version` | Print version and exit |
+| `-f`, `--filter` | Initial filter text (space-separated AND terms) |
 | `--hide-dotfiles` | Hide directories starting with a dot |
 
 ### Controls
@@ -86,7 +88,7 @@ Arguments support tilde (`~`) expansion and glob patterns (`*`, `?`, `[`). Non-d
 |-----|--------|
 | ↑/↓ | Navigate list |
 | PgUp/PgDn | Page up/down |
-| Type | Filter by substring (case-insensitive) |
+| Type | Filter by substring (case-insensitive); spaces separate AND terms |
 | Backspace | Remove filter characters |
 | Enter | Select directory (prints path to stdout) |
 | Esc / Ctrl-C | Cancel (exit code 1, no output) |

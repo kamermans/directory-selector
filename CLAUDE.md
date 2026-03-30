@@ -15,7 +15,9 @@ Version is injected via `-ldflags "-X main.version=..."`. The `VERSION` variable
 
 ## Architecture
 
-Single-package (`main`) Bubbletea TUI app. Stdout is reserved for outputting the selected directory path (for shell integration like `cd "$(dir-selector)"`). All TUI rendering goes to a separate TTY/console handle.
+Single-package (`main`) Bubbletea TUI app. Stdout is reserved for outputting the selected directory path (for shell integration like `cd "$(dir-selector ~/Workspace -f "$*")"`). All TUI rendering goes to a separate TTY/console handle.
+
+Positional CLI args are search roots (directories/globs; default CWD if none). Initial filter text is passed with `-f` / `--filter` (space-separated AND terms, case-insensitive).
 
 ### Platform-specific files (build tags)
 
